@@ -1,5 +1,6 @@
 """Real HTTPX transport API, entirely in-memory provider/callback responses."""
 import importlib.util
+from contextlib import aclosing
 import asyncio
 import json
 import gzip
@@ -209,6 +210,54 @@ class BudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
                     operation.finalize.assert_called_once_with("0")
         operation.observe.assert_called_once_with("gen-native")
         self.assertTrue(chunks.closed)
+
+    async def test_enforced_sse_consumer_close_after_done_keeps_success(self):
+        chunks = Chunks([b'data: {"id":"gen-native","usage":{"cost":0.2}}\n\ndata: [DONE]\n\n'])
+        budget = budget_module.ResearchBudget("nbgt2.fixture." + "s" * 86, "enforce", Mock())
+        operation = Mock(mode="enforce")
+        observed = module._ObservedStream(chunks, operation, True, budget.deny_new_calls)
+
+        async with aclosing(aiter(observed)) as stream:
+            self.assertIn(b"[DONE]", await anext(stream))
+            operation.finalize.assert_called_once_with("0.2")
+
+        budget.raise_if_denied()
+        self.assertTrue(chunks.closed)
+
+    async def test_enforced_sse_consumer_close_before_done_denies_run(self):
+        chunks = Chunks([b'data: {"id":"gen-native","usage":{"cost":0.2}}\n\n'])
+        budget = budget_module.ResearchBudget("nbgt2.fixture." + "s" * 86, "enforce", Mock())
+        operation = Mock(mode="enforce")
+        observed = module._ObservedStream(chunks, operation, True, budget.deny_new_calls)
+
+        async with aclosing(aiter(observed)) as stream:
+            self.assertNotIn(b"[DONE]", await anext(stream))
+
+        with self.assertRaises(module.ResearchBudgetError):
+            budget.raise_if_denied()
+        operation.finalize.assert_not_called()
+        self.assertTrue(chunks.closed)
+
+    async def test_enforced_sse_callback_preserves_budget_error_code(self):
+        for error, code in [
+            (module.ResearchBudgetError("budget_exceeded"), "budget_exceeded"),
+            (module.ResearchBudgetError("budget_invalid_transition"), "budget_invalid_transition"),
+            (RuntimeError("unexpected failure"), "budget_internal_error"),
+        ]:
+            with self.subTest(code=code):
+                chunks = Chunks([b'data: {"usage":{"cost":0.2}}\n\ndata: [DONE]\n\n'])
+                operation = Mock(mode="enforce")
+                operation.finalize.side_effect = error
+                deny = Mock()
+                observed = module._ObservedStream(chunks, operation, True, deny)
+
+                with self.assertRaises(module.ResearchBudgetError) as raised:
+                    async for _ in observed:
+                        self.fail("A failed finalize must not deliver the terminal chunk")
+
+                self.assertEqual(raised.exception.code, code)
+                deny.assert_called()
+                self.assertTrue(chunks.closed)
 
     async def test_interrupted_native_stream_retains_id_without_zero_or_refund(self):
         chunks = Chunks([b'data: {"id":"gen-native"}\n\n', httpx.ReadError("interrupted")])
