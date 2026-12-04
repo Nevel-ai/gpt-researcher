@@ -188,7 +188,13 @@ async def generate_report_files(report: str, filename: str) -> Dict[str, str]:
     pdf_path = await write_md_to_pdf(report, filename)
     docx_path = await write_md_to_word(report, filename)
     md_path = await write_text_to_md(report, filename)
-    return {"pdf": pdf_path, "docx": docx_path, "md": md_path}
+    return {
+        "pdf": pdf_path,
+        "docx": docx_path,
+        "md": md_path,
+        # Additive field so a missing PDF is an explicit state instead of an empty path
+        "pdf_status": "ok" if pdf_path else "failed",
+    }
 
 
 def cleanup_generated_files(file_paths: Dict[str, str]) -> None:
