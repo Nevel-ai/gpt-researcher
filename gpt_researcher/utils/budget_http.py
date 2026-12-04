@@ -122,10 +122,11 @@ class _ObservedStream(httpx.AsyncByteStream):
     async def _record(self, action, *args):
         try:
             await asyncio.to_thread(action, *args)
-        except Exception:
+        except Exception as error:
             if self._operation.mode == "enforce":
                 self._deny()
-                raise ResearchBudgetError() from None
+                code = error.code if isinstance(error, ResearchBudgetError) else None
+                raise ResearchBudgetError(code) from None
 
     async def __aiter__(self):
         try:
@@ -135,7 +136,7 @@ class _ObservedStream(httpx.AsyncByteStream):
             await self._record(self._evidence.finish)
             self._finished = True
         except BaseException:
-            if self._operation.mode == "enforce":
+            if self._operation.mode == "enforce" and not (self._finished or self._evidence.done):
                 self._deny()
             raise
         finally:
