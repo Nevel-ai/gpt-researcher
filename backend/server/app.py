@@ -238,6 +238,7 @@ async def write_report(research_request: ResearchRequest, research_id: str = Non
 
     docx_path = await write_md_to_word(report_information[0], research_id)
     pdf_path = await write_md_to_pdf(report_information[0], research_id)
+    pdf_status = "ok" if pdf_path else "failed"
     if research_request.report_type != "multi_agents":
         report, researcher = report_information
         response = {
@@ -251,10 +252,11 @@ async def write_report(research_request: ResearchRequest, research_id: str = Non
             },
             "report": report,
             "docx_path": docx_path,
-            "pdf_path": pdf_path
+            "pdf_path": pdf_path,
+            "pdf_status": pdf_status
         }
     else:
-        response = { "research_id": research_id, "report": "", "docx_path": docx_path, "pdf_path": pdf_path }
+        response = { "research_id": research_id, "report": "", "docx_path": docx_path, "pdf_path": pdf_path, "pdf_status": pdf_status }
 
     return response
 

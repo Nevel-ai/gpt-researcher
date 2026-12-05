@@ -1,6 +1,15 @@
+import logging
+from pathlib import Path
+
 import aiofiles
 import urllib
 import mistune
+
+logger = logging.getLogger(__name__)
+
+# Absolute path to the PDF stylesheet so conversion does not depend on the current
+# working directory (backend/styles/pdf_styles.css).
+PDF_STYLES_CSS_PATH = Path(__file__).resolve().parent / "styles" / "pdf_styles.css"
 
 async def write_to_file(filename: str, text: str) -> None:
     """Asynchronously write text to a file in UTF-8 encoding.
@@ -39,23 +48,43 @@ async def write_md_to_pdf(text: str, filename: str = "") -> str:
         text (str): Markdown text to convert.
 
     Returns:
-        str: The encoded file path of the generated PDF.
+        str: The encoded file path of the generated PDF, or an empty string when
+        the conversion failed (callers treat "" as "no PDF").
     """
-    file_path = f"outputs/{filename[:60]}.pdf"
+    file_path = Path(f"outputs/{filename[:60]}.pdf")
+
+    def remove_incomplete_output() -> None:
+        # A partial or empty file would otherwise look like a valid report.
+        if not file_path.exists():
+            return
+        try:
+            file_path.unlink()
+        except OSError:
+            logger.warning("Failed to remove incomplete PDF file %s", file_path)
 
     try:
+        # Kept as a local import: importing md2pdf (weasyprint) at module import time
+        # can fail with a missing gobject-2.0 system library.
         from md2pdf.core import md2pdf
-        md2pdf(file_path,
-               md_content=text,
-               # md_file_path=f"{file_path}.md",
-               css_file_path="./styles/pdf_styles.css",
-               base_url=None)
-        print(f"Report written to {file_path}")
-    except Exception as e:
-        print(f"Error in converting Markdown to PDF: {e}")
+        # md2pdf >= 2.0 API: md2pdf(pdf=Path, raw=str, css=Path, base_url=Path|None)
+        md2pdf(
+            pdf=file_path,
+            raw=text,
+            css=PDF_STYLES_CSS_PATH,
+            base_url=None,
+        )
+    except Exception:
+        logger.exception("Error in converting Markdown to PDF")
+        remove_incomplete_output()
         return ""
 
-    encoded_file_path = urllib.parse.quote(file_path)
+    if not file_path.is_file() or file_path.stat().st_size == 0:
+        logger.error("PDF conversion produced no readable file at %s", file_path)
+        remove_incomplete_output()
+        return ""
+
+    print(f"Report written to {file_path}")
+    encoded_file_path = urllib.parse.quote(str(file_path))
     return encoded_file_path
 
 async def write_md_to_word(text: str, filename: str = "") -> str:
