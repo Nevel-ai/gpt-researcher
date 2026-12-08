@@ -5,7 +5,6 @@ import re
 import time
 import shutil
 import traceback
-import urllib.parse
 from typing import Awaitable, Dict, List, Any
 from fastapi.responses import JSONResponse, FileResponse
 from gpt_researcher.document.document import DocumentLoader
@@ -174,8 +173,13 @@ async def handle_start_command(websocket, data: str, manager):
     file_paths["json"] = os.path.relpath(logs_handler.log_file)
     await send_file_paths(websocket, file_paths)
 
-    # Cleanup generated files after sending paths to the client
-    cleanup_generated_files(file_paths)
+    # The published paths are URLs the client opens through the "/outputs"
+    # static mount, so the generated report files stay on disk after the
+    # "path" event, following the same retention convention as the HTTP
+    # report endpoint. Deleting them right after sending made every emitted
+    # URL (including a successfully generated PDF) unreadable.
+    # Limitation: files in outputs/ are kept until an external cleanup or
+    # deployment policy removes them; no scheduler is introduced here.
 
 
 async def handle_human_feedback(data: str):
@@ -188,28 +192,13 @@ async def generate_report_files(report: str, filename: str) -> Dict[str, str]:
     pdf_path = await write_md_to_pdf(report, filename)
     docx_path = await write_md_to_word(report, filename)
     md_path = await write_text_to_md(report, filename)
-    return {"pdf": pdf_path, "docx": docx_path, "md": md_path}
-
-
-def cleanup_generated_files(file_paths: Dict[str, str]) -> None:
-    """
-    Remove generated report files from disk once they've been sent to the client.
-
-    The deep-research backend returns URL-encoded paths for PDF/DOCX/MD files and
-    a regular relative path for the JSON log file. We normalize all of them before
-    attempting deletion.
-    """
-    logger.info("cleanup_generated_files: deleting generated files: %s", file_paths)
-    for _, path in file_paths.items():
-        if not path:
-            continue
-
-        try:
-            decoded_path = urllib.parse.unquote(path)
-            if os.path.exists(decoded_path):
-                os.remove(decoded_path)
-        except Exception as e:
-            logger.warning(f"Failed to delete generated file %s: %s", path, e)
+    return {
+        "pdf": pdf_path,
+        "docx": docx_path,
+        "md": md_path,
+        # Additive field so a missing PDF is an explicit state instead of an empty path
+        "pdf_status": "ok" if pdf_path else "failed",
+    }
 
 
 async def send_file_paths(websocket, file_paths: Dict[str, str]):
